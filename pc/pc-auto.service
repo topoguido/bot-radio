@@ -7,8 +7,8 @@ After=network.target
 Type=simple
 User=root
 
-WorkingDirectory=/home/Datos/Sistema-NO-TOCAR/mqtt/bot-radio/pc
-ExecStart=/home/Datos/Sistema-NO-TOCAR/mqtt/bot-radio/venv/bin/python3 /home/Datos/Sistema-NO-TOCAR/mqtt/bot-radio/pc/main.py
+WorkingDirectory=/media/pc-auto/Datos/Sistema-NO-TOCAR/mqtt/bot-radio/pc
+ExecStart=/media/pc-auto/Datos/Sistema-NO-TOCAR/mqtt/bot-radio/venv/bin/python3 /media/pc-auto/Datos/Sistema-NO-TOCAR/mqtt/bot-radio/pc/main.py
 
 Restart=on-failure
 RestartSec=5
