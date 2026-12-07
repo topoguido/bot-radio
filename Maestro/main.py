@@ -1,4 +1,5 @@
-from machine import reset
+import machine
+from machine import reset, WDT
 import mylib
 import time, ntptime, gc, network
 
@@ -6,6 +7,16 @@ from Configurations import Configurations
 
 configs = Configurations("main")
 mylib.configure_output(configs.debug)
+
+reset_reason = machine.reset_cause()
+mylib.log_print("Causa del ultimo reset:", reset_reason)
+watchdog_reset = reset_reason == getattr(machine, "WDT_RESET", None)
+if watchdog_reset:
+    mylib.log_print(
+        "El watchdog reinicio el dispositivo",
+        level=mylib.WARNING,
+    )
+
 wlan = network.WLAN(network.WLAN.IF_STA)
 
 if configs.mqtt_enabled:
@@ -30,6 +41,15 @@ last_battery_log = None
 
 MQTT_RETRY_INTERVAL_MS = 30 * 1000
 last_mqtt_retry = None
+
+WIFI_RETRY_INTERVAL_MS = 10 * 1000
+WIFI_REINIT_AFTER = 6
+WIFI_RESET_AFTER_MS = 5 * 60 * 1000
+last_wifi_retry = None
+wifi_down_since = None
+wifi_retry_count = 0
+
+WATCHDOG_TIMEOUT_MS = 60 * 1000
 
 ntp_warning_logged = False
 
@@ -57,9 +77,18 @@ cargadorBat = hardware.releCarga(configs.batt_Vmin,
                                  configs.debug,
                                  configs.relayCharger_Pin) # Relé que activa el cargador de bateria
 
+wdt = WDT(timeout=WATCHDOG_TIMEOUT_MS)
+
 while True:
     try:
         if wlan.isconnected():
+            if wifi_down_since is not None:
+                mylib.log_print('Conexion Wi-Fi recuperada')
+                wifi_down_since = None
+                wifi_retry_count = 0
+                last_wifi_retry = None
+                time_flag = False
+
             if configs.mqtt_enabled:
                 if mqtt.connected:
                     mqtt.loop()
@@ -105,8 +134,9 @@ while True:
                     bot.get_msg_id()
 
                 if not bot.greeting:
-                    bot.greeting = bot.saluda()
+                    bot.greeting = bot.saluda(watchdog_reset)
                     if not bot.greeting:
+                        wdt.feed()
                         time.sleep(3)
                         continue
 
@@ -138,11 +168,11 @@ while True:
                 message_received = bot.read_once()
                 if bot.get_updates_failures >= 3:
                     mylib.log_print(
-                        "Tres fallos consecutivos de Telegram; reconectando Wi-Fi",
+                        "Tres fallos consecutivos de Telegram",
                         level=mylib.WARNING,
                     )
                     bot.get_updates_failures = 0
-                    wlan.disconnect()
+                    wdt.feed()
                     time.sleep(1)
                     continue
 
@@ -267,7 +297,9 @@ while True:
                             )
                             if resp == "apagando":
                                 bot.send(bot.chat_id, "La computadora se está apagando. Se espera 20 segundos")
+                                wdt.feed()
                                 time.sleep(20)
+                                wdt.feed()
                             else:
                                 bot.send(bot.chat_id, "No hay respuesta de la computadora")
                                 time.sleep(1)
@@ -295,7 +327,9 @@ while True:
                             )
                             if resp == "apagando":
                                 bot.send(bot.chat_id, "La computadora se está apagando. Se espera 20 segundos")        
+                                wdt.feed()
                                 time.sleep(20)
+                                wdt.feed()
 
                         mylib.log_print("Consultando datos AC", level=mylib.DEBUG)
                         _, AC_in_status = AC_sensor.getStatusAC_In()
@@ -373,16 +407,53 @@ while True:
                         time.sleep(delay)
                         reset()
         else:
-            mylib.log_print('Sin internet, reconectando', level=mylib.WARNING)
-            
-            while not wlan.isconnected():
-                wlan.connect(configs.wifi_ssid, configs.wifi_password)
-                if wlan.isconnected():
+            now = time.ticks_ms()
+
+            if wifi_down_since is None:
+                wifi_down_since = now
+                mylib.log_print(
+                    'Conexion Wi-Fi perdida',
+                    level=mylib.WARNING,
+                )
+
+            if time.ticks_diff(now, wifi_down_since) >= WIFI_RESET_AFTER_MS:
+                mylib.log_print(
+                    'Wi-Fi no se recupero; reiniciando dispositivo',
+                    level=mylib.ERROR,
+                )
+                reset()
+
+            if (
+                last_wifi_retry is None
+                or time.ticks_diff(now, last_wifi_retry)
+                    >= WIFI_RETRY_INTERVAL_MS
+            ):
+                last_wifi_retry = now
+                wifi_retry_count += 1
+
+                try:
+                    if wifi_retry_count % WIFI_REINIT_AFTER == 0:
+                        mylib.log_print(
+                            'Reinicializando interfaz Wi-Fi',
+                            level=mylib.WARNING,
+                        )
+                        wlan.active(False)
+                        time.sleep_ms(250)
+                        wlan.active(True)
+                        wlan.config(pm=wlan.PM_NONE)
+
+                    wlan.connect(configs.wifi_ssid, configs.wifi_password)
+                except OSError as e:
                     mylib.log_print(
-                        f'Se ha recuperado la conexion: {wlan.ipconfig("addr4")}'
+                        'Error intentando reconectar Wi-Fi:',
+                        repr(e),
+                        level=mylib.WARNING,
+                        exception=e,
                     )
-                else:
-                    time.sleep(5)
+
+            wdt.feed()
+            time.sleep_ms(250)
+            continue
     
         time.sleep(3)
         gc.collect()
@@ -391,10 +462,11 @@ while True:
             check_internet_flag = False
             if not bot.test_connection():
                 mylib.log_print("Check de internet: Error", level=mylib.WARNING)
-                wlan.disconnect()
 
         elif t[4] != 0:
             check_internet_flag = True
+
+        wdt.feed()
     
     except Exception as e:
         mylib.log_print(
