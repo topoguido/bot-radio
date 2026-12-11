@@ -43,21 +43,14 @@ class MqttManager:
             self.last_status = payload
             if payload == "pc online":
                 self.pc_online = True
-  
             elif payload == "offline":
                 self.pc_online = False
-            elif payload == "pong":
-                self.response_payload = payload
-                self.response_received = True
-            elif payload == "apagando":
-                self.response_payload = payload
-                self.response_received = True
-                self.pc_online = False
-
 
         elif topic == self.topic_resp:
             self.response_payload = payload
             self.response_received = True
+            if payload == "apagando":
+                self.pc_online = False
 
 
     # -------------------------------------------------
@@ -95,7 +88,7 @@ class MqttManager:
 
         try:
             self.client.connect()
-            self.client.subscribe(self.topic_resp)
+            self.client.subscribe(self.topic_resp, qos=1)
             self.client.subscribe(self.topic_status)
             self.connected = True
             self.flush(duration_ms=500)
@@ -122,30 +115,44 @@ class MqttManager:
             time.sleep_ms(20)
 
     # -------------------------------------------------
-    def request(self, payload, timeout_ms=5000):
+    def request(self, payload, expected_response, timeout_ms=5000):
         if not self.connected:
             return None
 
-       
-
-        # limpiar mensajes viejos
-        self.flush()
-         # Limpia cualquier respuesta anterior.
-        self.response_received = False
-        self.response_payload = None
-        time.sleep(1)
         try:
-            self.client.publish(self.topic_cmd, payload, retain=False)
+            # Descarta mensajes viejos antes de iniciar la peticion.
+            self.flush()
+            self.response_received = False
+            self.response_payload = None
+            self.client.publish(
+                self.topic_cmd,
+                payload,
+                retain=False,
+                qos=1,
+            )
 
             start = time.ticks_ms()
 
-            while not self.response_received:
+            while True:
                 self.client.check_msg()
+
+                if self.response_received:
+                    response = self.response_payload
+                    self.response_received = False
+                    self.response_payload = None
+
+                    if response == expected_response:
+                        return response
+
+                    mylib.log_print(
+                        "Respuesta MQTT inesperada:",
+                        response,
+                        level=mylib.WARNING,
+                    )
+
                 if time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
                     return None
                 time.sleep_ms(100)
-
-            return self.response_payload
         except Exception as e:
             self.connected = False
             self.pc_online = False

@@ -1,7 +1,7 @@
 import logging
 import subprocess
+import threading
 import paho.mqtt.client as mqtt
-import time
 
 
 logger = logging.getLogger(__name__)
@@ -25,6 +25,7 @@ class Mqtt_listener:
         self.topic_resp = topic_resp
         self.port = port
         self.keepalive = keepalive
+        self.shutdown_requested = False
 
         self.client = mqtt.Client(client_id=self.client_id)
         self.client.on_connect = self.on_connect
@@ -35,7 +36,7 @@ class Mqtt_listener:
 
     def on_connect(self, client, userdata, flags, rc):
         if rc == 0:
-            client.subscribe(self.topic_cmd)
+            client.subscribe(self.topic_cmd, qos=1)
             client.publish(self.topic_status, "pc online", retain=True)
             logger.info(
                 "Conexion MQTT establecida; suscripto a %s",
@@ -58,29 +59,42 @@ class Mqtt_listener:
             return
 
         if payload == "shutdown":
+            if self.shutdown_requested:
+                logger.warning("Comando shutdown duplicado ignorado")
+                return
+
+            self.shutdown_requested = True
             logger.warning("Comando MQTT recibido: shutdown")
-            try:
-                client.publish(self.topic_resp, "apagando", retain=False)
-                logger.info("Respuesta MQTT publicada: apagando")
-                time.sleep(2)
-                subprocess.run(
-                    ["/usr/sbin/shutdown", "-h", "now"],
-                    check=True
-                )
-                logger.info("Orden de apagado ejecutada")
-            except subprocess.CalledProcessError as e:
-                logger.exception("Error ejecutando apagado: %r", e)
+            client.publish(
+                self.topic_resp,
+                "apagando",
+                qos=1,
+                retain=False,
+            )
+            logger.info("Respuesta MQTT publicada: apagando")
+            threading.Timer(2, self._shutdown_pc).start()
         
         elif payload == "ping":
             logger.info("Comando MQTT recibido: ping")
-            client.publish(self.topic_resp, "pong", retain=False)
+            client.publish(self.topic_resp, "pong", qos=1, retain=False)
             logger.info("Respuesta MQTT publicada: pong")
         elif payload == "status":
             logger.info("Comando MQTT recibido: status")
-            client.publish(self.topic_resp, "encendida", retain=False)
+            client.publish(self.topic_resp, "encendida", qos=1, retain=False)
             logger.info("Respuesta MQTT publicada: encendida")
         else:
             logger.warning("Comando MQTT desconocido recibido")
+
+    def _shutdown_pc(self):
+        try:
+            subprocess.run(
+                ["/usr/sbin/shutdown", "-h", "now"],
+                check=True,
+            )
+            logger.info("Orden de apagado ejecutada")
+        except subprocess.CalledProcessError as e:
+            self.shutdown_requested = False
+            logger.exception("Error ejecutando apagado: %r", e)
 
     def start(self):
         logger.info(

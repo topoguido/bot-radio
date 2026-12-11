@@ -41,6 +41,7 @@ last_battery_log = None
 
 MQTT_RETRY_INTERVAL_MS = 30 * 1000
 last_mqtt_retry = None
+PC_SHUTDOWN_WAIT_MS = 10 * 1000
 
 WIFI_RETRY_INTERVAL_MS = 10 * 1000
 WIFI_REINIT_AFTER = 6
@@ -78,6 +79,40 @@ cargadorBat = hardware.releCarga(configs.batt_Vmin,
                                  configs.relayCharger_Pin) # Relé que activa el cargador de bateria
 
 wdt = WDT(timeout=WATCHDOG_TIMEOUT_MS)
+
+
+def shutdown_pc_before_power_cut():
+    response = None
+    if configs.mqtt_enabled:
+        response = mqtt.request(
+            b"shutdown",
+            expected_response="apagando",
+            timeout_ms=5000,
+        )
+
+    mylib.log_print(
+        f'Respuesta de la computadora: {response}',
+        level=mylib.DEBUG,
+    )
+
+    if response == "apagando":
+        bot.send(
+            bot.chat_id,
+            "La computadora confirmó la orden de apagado. "
+            "Se esperarán 10 segundos antes de cortar la alimentación.",
+        )
+    else:
+        bot.send(
+            bot.chat_id,
+            "La computadora no confirmó el apagado. Por tratarse de una "
+            "emergencia, se cortará la alimentación en 10 segundos.",
+        )
+
+    start = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start) < PC_SHUTDOWN_WAIT_MS:
+        wdt.feed()
+        time.sleep_ms(250)
+
 
 while True:
     try:
@@ -188,22 +223,26 @@ while True:
                             level=mylib.DEBUG,
                         )
 
-                        if configs.mqtt_enabled:
-                            if mqtt.pc_online:
-                                mylib.log_print(
-                                    f"mqtt.pc_online: {mqtt.pc_online}",
-                                    level=mylib.DEBUG,
-                                )
-                                resp = mqtt.request(b"ping", timeout_ms=5000)
-                                mylib.log_print(
-                                    f'Respuesta de la computadora: {resp}',
-                                    level=mylib.DEBUG,
-                                )
-                                if resp == "pong":
-                                    pc_status = "Encendida"
-                                else:
-                                    pc_status = "Sin respuesta"
-                                bot.send(bot.chat_id, "Computadora: " + pc_status)
+                        if not configs.mqtt_enabled:
+                            pc_status = "MQTT deshabilitado"
+                        elif not mqtt.connected:
+                            pc_status = "Sin conexión MQTT"
+                        else:
+                            resp = mqtt.request(
+                                b"ping",
+                                expected_response="pong",
+                                timeout_ms=5000,
+                            )
+                            mylib.log_print(
+                                f'Respuesta de la computadora: {resp}',
+                                level=mylib.DEBUG,
+                            )
+                            if resp == "pong":
+                                pc_status = "Encendida"
+                            else:
+                                pc_status = "Sin respuesta"
+
+                        bot.send(bot.chat_id, "Computadora: " + pc_status)
 
                     elif bot.command == '/estado':
                         msg = ""
@@ -261,8 +300,16 @@ while True:
                             msg += "Cargador bateria: Deshabilitado\n"
                         
                         # estado de la computadora
-                        if configs.mqtt_enabled:
-                            resp = mqtt.request(b"status", timeout_ms=5000)
+                        if not configs.mqtt_enabled:
+                            pc_status = "MQTT deshabilitado"
+                        elif not mqtt.connected:
+                            pc_status = "Sin conexión MQTT"
+                        else:
+                            resp = mqtt.request(
+                                b"status",
+                                expected_response="encendida",
+                                timeout_ms=5000,
+                            )
                             mylib.log_print(
                                 f'Respuesta de la computadora: {resp}',
                                 level=mylib.DEBUG,
@@ -270,8 +317,9 @@ while True:
                             if resp == "encendida":
                                 pc_status = "Encendida"
                             else:
-                                pc_status = "Apagada"
-                            msg = msg + "Computadora: " + pc_status + '\n'
+                                pc_status = "Sin respuesta"
+
+                        msg = msg + "Computadora: " + pc_status + '\n'
                         msg = msg + mylib.formatTime(time, UTC_OFFSET)
 
                         if not bot.send(bot.chat_id, msg):
@@ -289,20 +337,7 @@ while True:
                             level=mylib.WARNING,
                         )
                         bot.send(bot.chat_id, "Ok, vamos a cortar la energía")
-                        if configs.mqtt_enabled and mqtt.pc_online:
-                            resp = mqtt.request(b"shutdown", timeout_ms=5000)
-                            mylib.log_print(
-                                f'Respuesta de la computadora: {resp}',
-                                level=mylib.DEBUG,
-                            )
-                            if resp == "apagando":
-                                bot.send(bot.chat_id, "La computadora se está apagando. Se espera 10 segundos")
-                                wdt.feed()
-                                time.sleep(10)
-                                wdt.feed()
-                            else:
-                                bot.send(bot.chat_id, "No hay respuesta de la computadora")
-                                time.sleep(1)
+                        shutdown_pc_before_power_cut()
 
                         if releDif.shutdown():
                             mylib.log_print("Se corto la energia mediante el rele diferencial")
@@ -317,19 +352,10 @@ while True:
                     elif bot.command == "/apagar":
                         #Acciona contactor que releva la red de 220V
                         mylib.log_print("Solicitud para apagar la radio")
+                        bot.send(bot.chat_id, "Ok, vamos a apagar la radio")
 
                         # se notifica a la pc que tiene que apagar
-                        if configs.mqtt_enabled and mqtt.pc_online:
-                            resp = mqtt.request(b"shutdown", timeout_ms=5000)
-                            mylib.log_print(
-                                f'Respuesta de la computadora: {resp}',
-                                level=mylib.DEBUG,
-                            )
-                            if resp == "apagando":
-                                bot.send(bot.chat_id, "La computadora se está apagando. Se espera 20 segundos")        
-                                wdt.feed()
-                                time.sleep(20)
-                                wdt.feed()
+                        shutdown_pc_before_power_cut()
 
                         mylib.log_print("Consultando datos AC", level=mylib.DEBUG)
                         _, AC_in_status = AC_sensor.getStatusAC_In()
