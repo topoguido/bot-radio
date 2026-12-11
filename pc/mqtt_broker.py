@@ -1,7 +1,11 @@
+import logging
 import subprocess
 import paho.mqtt.client as mqtt
-
 import time
+
+
+logger = logging.getLogger(__name__)
+
 
 class Mqtt_listener:
     def __init__(
@@ -24,40 +28,70 @@ class Mqtt_listener:
 
         self.client = mqtt.Client(client_id=self.client_id)
         self.client.on_connect = self.on_connect
+        self.client.on_disconnect = self.on_disconnect
         self.client.on_message = self.on_message
 
         self.client.will_set(self.topic_status, "offline", retain=True)
 
-        
-        
     def on_connect(self, client, userdata, flags, rc):
         if rc == 0:
             client.subscribe(self.topic_cmd)
             client.publish(self.topic_status, "pc online", retain=True)
+            logger.info(
+                "Conexion MQTT establecida; suscripto a %s",
+                self.topic_cmd,
+            )
         else:
-            print("Error de conexión MQTT:", rc)
+            logger.error("Error de conexion MQTT: codigo=%s", rc)
 
+    def on_disconnect(self, client, userdata, rc):
+        if rc == 0:
+            logger.info("Conexion MQTT cerrada")
+        else:
+            logger.warning("Conexion MQTT perdida: codigo=%s", rc)
 
     def on_message(self, client, userdata, msg):
-        payload = msg.payload.decode().strip()
+        try:
+            payload = msg.payload.decode().strip()
+        except UnicodeDecodeError:
+            logger.exception("Mensaje MQTT descartado: payload no valido")
+            return
 
         if payload == "shutdown":
+            logger.warning("Comando MQTT recibido: shutdown")
             try:
                 client.publish(self.topic_resp, "apagando", retain=False)
+                logger.info("Respuesta MQTT publicada: apagando")
                 time.sleep(2)
                 subprocess.run(
                     ["/usr/sbin/shutdown", "-h", "now"],
                     check=True
                 )
+                logger.info("Orden de apagado ejecutada")
             except subprocess.CalledProcessError as e:
-                print("Error ejecutando apagado:", repr(e))
+                logger.exception("Error ejecutando apagado: %r", e)
         
         elif payload == "ping":
+            logger.info("Comando MQTT recibido: ping")
             client.publish(self.topic_resp, "pong", retain=False)
+            logger.info("Respuesta MQTT publicada: pong")
         elif payload == "status":
+            logger.info("Comando MQTT recibido: status")
             client.publish(self.topic_resp, "encendida", retain=False)
-            
+            logger.info("Respuesta MQTT publicada: encendida")
+        else:
+            logger.warning("Comando MQTT desconocido recibido")
 
     def start(self):
-        self.client.connect(self.broker, self.port, self.keepalive)
-        self.client.loop_forever()
+        logger.info(
+            "Conectando a MQTT broker=%s port=%s client_id=%s",
+            self.broker,
+            self.port,
+            self.client_id,
+        )
+        try:
+            self.client.connect(self.broker, self.port, self.keepalive)
+            self.client.loop_forever()
+        except Exception:
+            logger.exception("El listener MQTT finalizo por un error")
+            raise

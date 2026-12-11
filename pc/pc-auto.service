@@ -12,6 +12,9 @@ ExecStart=/media/pc-auto/Datos/Sistema-NO-TOCAR/mqtt/bot-radio/venv/bin/python3 
 
 Restart=on-failure
 RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pc-auto
 # Variables de entorno opcionales
 Environment=PYTHONUNBUFFERED=1
 
