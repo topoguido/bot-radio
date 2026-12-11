@@ -296,9 +296,9 @@ while True:
                                 level=mylib.DEBUG,
                             )
                             if resp == "apagando":
-                                bot.send(bot.chat_id, "La computadora se está apagando. Se espera 20 segundos")
+                                bot.send(bot.chat_id, "La computadora se está apagando. Se espera 10 segundos")
                                 wdt.feed()
-                                time.sleep(20)
+                                time.sleep(10)
                                 wdt.feed()
                             else:
                                 bot.send(bot.chat_id, "No hay respuesta de la computadora")

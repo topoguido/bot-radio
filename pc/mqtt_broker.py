@@ -42,9 +42,9 @@ class Mqtt_listener:
         payload = msg.payload.decode().strip()
 
         if payload == "shutdown":
-            client.publish(self.topic_resp, "apagando", retain=False)
-            time.sleep(1)
             try:
+                client.publish(self.topic_resp, "apagando", retain=False)
+                time.sleep(2)
                 subprocess.run(
                     ["/usr/sbin/shutdown", "-h", "now"],
                     check=True
