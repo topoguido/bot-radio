@@ -1,6 +1,10 @@
-import urequests, json, gc
+import urequests, json, gc, os
 import mylib
 from Bot_configurations import Bot_configurations
+
+TEMP_FILE = "temp.json"
+TEMP_NEW_FILE = "temp.json.new"
+TEMP_BACKUP_FILE = "temp.json.bak"
 
 class ubot:
     
@@ -72,8 +76,13 @@ class ubot:
     def reply_ping(self, chat_id):
         return self.send(chat_id, 'pong')
     
-    def saluda(self):
-        #return self.send(int(self.config.chat_id_default), 'El bot se ha iniciado')
+    def saluda(self, watchdog_reset=False):
+        if watchdog_reset:
+            return self.send(
+                int(self.config.chat_id_default),
+                'Reinicio por watchdog',
+            )
+
         return self.send(int(self.config.group_id_default), 'El bot se ha iniciado')
     
       
@@ -248,38 +257,89 @@ class ubot:
                     self.commandOK = False
                     return False
         
-    def update_temp(self, id_msg):
+    def _read_temp(self, path):
+        with open(path, "r") as file:
+            data = json.load(file)
+
+        if not isinstance(data, dict):
+            raise ValueError("Formato invalido en " + path)
+
+        id_msg = data.get("ultimo_id_msg")
+        if isinstance(id_msg, bool) or not isinstance(id_msg, int) or id_msg < 0:
+            raise ValueError("ultimo_id_msg invalido en " + path)
+
+        return id_msg
+
+    def _remove_file(self, path):
         try:
-            with open("temp.json", "r") as file:
-                data = json.load(file)
-            
-        except (OSError, ValueError):
-            data = {}
-        data["ultimo_id_msg"] = id_msg
-        
-        with open("temp.json", "w") as file:
-            json.dump(data, file)
+            os.remove(path)
+        except OSError as error:
+            error_number = getattr(error, "errno", None)
+            if error_number is None and error.args:
+                error_number = error.args[0]
+            if error_number != 2:
+                raise
+
+    def update_temp(self, id_msg):
+        if isinstance(id_msg, bool) or not isinstance(id_msg, int) or id_msg < 0:
+            raise ValueError("ultimo_id_msg invalido")
+
+        with open(TEMP_NEW_FILE, "w") as file:
+            json.dump({"ultimo_id_msg": id_msg}, file)
+            file.flush()
+
+        if hasattr(os, "sync"):
+            os.sync()
+
+        self._remove_file(TEMP_BACKUP_FILE)
+        original_moved = False
+
+        try:
+            os.rename(TEMP_FILE, TEMP_BACKUP_FILE)
+            original_moved = True
+        except OSError as error:
+            error_number = getattr(error, "errno", None)
+            if error_number is None and error.args:
+                error_number = error.args[0]
+            if error_number != 2:
+                raise
+
+        try:
+            os.rename(TEMP_NEW_FILE, TEMP_FILE)
+        except Exception:
+            if original_moved:
+                os.rename(TEMP_BACKUP_FILE, TEMP_FILE)
+            raise
+
+        if hasattr(os, "sync"):
+            os.sync()
+
+        if original_moved:
+            self._remove_file(TEMP_BACKUP_FILE)
     
     def get_msg_id(self):
-        try:
-            with open("temp.json", "r") as f:
-                temp = json.load(f)
-                self.message_offset = temp["ultimo_id_msg"]
+        for path in (TEMP_FILE, TEMP_NEW_FILE, TEMP_BACKUP_FILE):
+            try:
+                id_msg = self._read_temp(path)
+            except (OSError, ValueError, TypeError):
+                continue
 
-        except (OSError, ValueError) as e:
-            messages =  self.get_messages(offset = -1)
-            if messages is not None:
-                if len(messages) > 0:
-                    id_msg = int(messages[0]['update_id'])
-                else:
-                    id_msg = 1
-                
-                var = {"ultimo_id_msg": id_msg}
-                with open("temp.json", "w") as f:
-                    json.dump(var, f)
-                self.message_offset =  id_msg
+            self.message_offset = id_msg
+            if path != TEMP_FILE:
+                self.update_temp(id_msg)
+            return
+
+        messages = self.get_messages(offset=-1)
+        if messages is not None:
+            if len(messages) > 0:
+                id_msg = int(messages[0]['update_id'])
             else:
-                self.message_offset = 1
+                id_msg = 1
+
+            self.update_temp(id_msg)
+            self.message_offset = id_msg
+        else:
+            self.message_offset = 1
 
     def test_connection(self):
         response = None
